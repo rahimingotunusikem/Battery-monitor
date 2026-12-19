@@ -1,0 +1,1162 @@
+name: Build Battery monitor APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write project files
+        run: |
+          mkdir -p app app/src/main app/src/main/java/app/batterymonitor app/src/main/res/drawable
+          cat > settings.gradle <<'__EOF__'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "BatteryMonitor"
+          include ':app'
+          __EOF__
+          cat > build.gradle <<'__EOF__'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          __EOF__
+          cat > gradle.properties <<'__EOF__'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          __EOF__
+          cat > app/build.gradle <<'__EOF__'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'app.batterymonitor'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'app.batterymonitor'
+                  minSdk 24
+                  targetSdk 33
+                  versionCode 1
+                  versionName '1.0'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+          }
+          __EOF__
+          cat > app/src/main/AndroidManifest.xml <<'__EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@drawable/ic_launcher"
+                  android:label="Battery monitor"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".MonitorService"
+                      android:exported="false" />
+              </application>
+          </manifest>
+          __EOF__
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'__EOF__'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#0E1511"
+                  android:pathData="M0,0h108v108h-108z" />
+              <path
+                  android:fillColor="#3DDC97"
+                  android:pathData="M30,38h40a6,6 0 0 1 6,6v20a6,6 0 0 1 -6,6h-40a6,6 0 0 1 -6,-6v-20a6,6 0 0 1 6,-6z" />
+              <path
+                  android:fillColor="#3DDC97"
+                  android:pathData="M78,48h4v12h-4z" />
+              <path
+                  android:fillColor="#0E1511"
+                  android:pathData="M29,43h42v22h-42z" />
+              <path
+                  android:fillColor="#3DDC97"
+                  android:pathData="M32,46h26v16h-26z" />
+          </vector>
+          __EOF__
+          cat > app/src/main/java/app/batterymonitor/Batt.java <<'__EOF__'
+          package app.batterymonitor;
+
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.os.BatteryManager;
+          import java.util.Locale;
+
+          /** One reading of the phone's battery, plus the app's colours. */
+          public class Batt {
+              public static final int BG = 0xFF0E1511;
+              public static final int SURFACE = 0xFF16201A;
+              public static final int FG = 0xFFE8F0EA;
+              public static final int MUTED = 0xFF92A498;
+              public static final int LINE = 0xFF26352C;
+              public static final int OK = 0xFF3DDC97;
+              public static final int WARN = 0xFFF0B84A;
+              public static final int CRIT = 0xFFFF6B5E;
+              public static final int CHARGE = 0xFF6EA8FF;
+
+              public int pct = -1;
+              public boolean charging;
+              public int plugged;
+              public float tempC;
+              public int mv;
+              public int health;
+
+              public static Batt read(Context c) {
+                  return from(c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)));
+              }
+
+              public static Batt from(Intent i) {
+                  Batt b = new Batt();
+                  if (i == null) return b;
+                  int level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                  int scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                  if (level >= 0 && scale > 0) b.pct = Math.round(level * 100f / scale);
+                  int status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                  b.charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+                          || status == BatteryManager.BATTERY_STATUS_FULL;
+                  b.plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+                  b.tempC = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
+                  b.mv = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
+                  b.health = i.getIntExtra(BatteryManager.EXTRA_HEALTH, 0);
+                  return b;
+              }
+
+              public static int tone(Batt b, int thr) {
+                  if (b.pct < 0) return OK;
+                  if (b.charging) return CHARGE;
+                  if (b.pct <= thr) return CRIT;
+                  if (b.pct <= 30) return WARN;
+                  return OK;
+              }
+
+              private String plugName() {
+                  if (plugged == BatteryManager.BATTERY_PLUGGED_AC) return "AC";
+                  if (plugged == BatteryManager.BATTERY_PLUGGED_USB) return "USB";
+                  if (plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS) return "wireless";
+                  return null;
+              }
+
+              private String healthName() {
+                  switch (health) {
+                      case BatteryManager.BATTERY_HEALTH_GOOD: return "good";
+                      case BatteryManager.BATTERY_HEALTH_OVERHEAT: return "overheating";
+                      case BatteryManager.BATTERY_HEALTH_DEAD: return "dead";
+                      case BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE: return "over voltage";
+                      case BatteryManager.BATTERY_HEALTH_COLD: return "cold";
+                      case BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE: return "failure";
+                      default: return null;
+                  }
+              }
+
+              public String details() {
+                  StringBuilder sb = new StringBuilder();
+                  if (charging) {
+                      sb.append("Charging");
+                      String p = plugName();
+                      if (p != null) sb.append(" over ").append(p);
+                  } else {
+                      sb.append("Running on battery");
+                  }
+                  if (tempC > 0) sb.append(" \u00b7 ").append(String.format(Locale.US, "%.1f \u00b0C", tempC));
+                  if (mv > 0) sb.append(" \u00b7 ").append(String.format(Locale.US, "%.2f V", mv / 1000f));
+                  String h = healthName();
+                  if (h != null) sb.append(" \u00b7 Health ").append(h);
+                  return sb.toString();
+              }
+          }
+          __EOF__
+          cat > app/src/main/java/app/batterymonitor/ChartView.java <<'__EOF__'
+          package app.batterymonitor;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.DashPathEffect;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.view.View;
+          import java.text.DateFormat;
+          import java.text.SimpleDateFormat;
+          import java.util.ArrayList;
+          import java.util.Date;
+          import java.util.List;
+          import java.util.Locale;
+
+          /** Battery level over time, drawn to scale. */
+          public class ChartView extends View {
+              private static final long GAP = 45L * 60000L;
+
+              private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Path path = new Path();
+              private final float d;
+
+              private List<long[]> data = new ArrayList<>();
+              private int windowMin = 360;
+              private int thr = 20;
+              private int curLevel = -1;
+              private boolean curCharging = false;
+              private int ptColor = Batt.OK;
+
+              private float fL, fT, fPw, fPh;
+              private long fT0, fNow;
+
+              public ChartView(Context c) {
+                  super(c);
+                  d = c.getResources().getDisplayMetrics().density;
+              }
+
+              public void set(List<long[]> s, int windowMin, int thr, int level, boolean charging, int ptColor) {
+                  this.data = s;
+                  this.windowMin = windowMin;
+                  this.thr = thr;
+                  this.curLevel = level;
+                  this.curCharging = charging;
+                  this.ptColor = ptColor;
+                  invalidate();
+              }
+
+              private float X(long t) {
+                  return fL + (t - fT0) / (float) (fNow - fT0) * fPw;
+              }
+
+              private float Y(float v) {
+                  return fT + (1f - v / 100f) * fPh;
+              }
+
+              @Override
+              protected void onDraw(Canvas cv) {
+                  float W = getWidth();
+                  float H = getHeight();
+                  fL = 34 * d;
+                  fT = 10 * d;
+                  float R = 10 * d;
+                  float B = 26 * d;
+                  fPw = W - fL - R;
+                  fPh = H - fT - B;
+
+                  long now = System.currentTimeMillis();
+                  long t0 = now - windowMin * 60000L;
+                  if (!data.isEmpty() && data.get(0)[0] > t0) t0 = data.get(0)[0];
+                  if (now - t0 < 10 * 60000L) t0 = now - 10 * 60000L;
+                  fT0 = t0;
+                  fNow = now;
+
+                  List<List<long[]>> segs = new ArrayList<>();
+                  List<long[]> seg = null;
+                  long[] prev = null;
+                  for (long[] s : data) {
+                      if (s[0] < t0) continue;
+                      if (prev == null || s[0] - prev[0] > GAP) {
+                          seg = new ArrayList<>();
+                          segs.add(seg);
+                      }
+                      seg.add(s);
+                      prev = s;
+                  }
+                  if (!segs.isEmpty() && curLevel >= 0 && now - prev[0] <= GAP) {
+                      segs.get(segs.size() - 1).add(new long[]{now, curLevel, curCharging ? 1 : 0});
+                  }
+
+                  // grid and level labels
+                  p.setStrokeWidth(Math.max(1f, d));
+                  p.setTextSize(11.5f * d);
+                  for (int v = 0; v <= 100; v += 25) {
+                      float y = Y(v);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setColor(Batt.LINE);
+                      cv.drawLine(fL, y, W - R, y, p);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(Batt.MUTED);
+                      p.setTextAlign(Paint.Align.RIGHT);
+                      cv.drawText(String.valueOf(v), fL - 6 * d, y + 4 * d, p);
+                  }
+
+                  // charging bands
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(0x226EA8FF);
+                  for (List<long[]> sg : segs) {
+                      for (int i = 0; i < sg.size() - 1; i++) {
+                          if (sg.get(i)[2] == 1) {
+                              cv.drawRect(X(sg.get(i)[0]), fT, X(sg.get(i + 1)[0]), fT + fPh, p);
+                          }
+                      }
+                  }
+
+                  // alert level
+                  float ty = Y(thr);
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeWidth(1.4f * d);
+                  p.setColor(Batt.CRIT);
+                  p.setPathEffect(new DashPathEffect(new float[]{10 * d, 8 * d}, 0));
+                  cv.drawLine(fL, ty, W - R, ty, p);
+                  p.setPathEffect(null);
+                  p.setStyle(Paint.Style.FILL);
+                  p.setTextAlign(Paint.Align.RIGHT);
+                  cv.drawText("Alert " + thr + "%", W - R - 4 * d, ty - 5 * d, p);
+
+                  // area and line
+                  for (List<long[]> sg : segs) {
+                      if (sg.size() < 2) continue;
+                      path.reset();
+                      for (int i = 0; i < sg.size(); i++) {
+                          float x = X(sg.get(i)[0]);
+                          float y = Y(sg.get(i)[1]);
+                          if (i == 0) path.moveTo(x, y);
+                          else path.lineTo(x, y);
+                      }
+                      Path area = new Path(path);
+                      area.lineTo(X(sg.get(sg.size() - 1)[0]), Y(0));
+                      area.lineTo(X(sg.get(0)[0]), Y(0));
+                      area.close();
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(0x203DDC97);
+                      cv.drawPath(area, p);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(2.4f * d);
+                      p.setStrokeJoin(Paint.Join.ROUND);
+                      p.setStrokeCap(Paint.Cap.ROUND);
+                      p.setColor(Batt.OK);
+                      cv.drawPath(path, p);
+                  }
+
+                  // current point
+                  if (!segs.isEmpty()) {
+                      List<long[]> ls = segs.get(segs.size() - 1);
+                      long[] lp = ls.get(ls.size() - 1);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(Batt.BG);
+                      cv.drawCircle(X(lp[0]), Y(lp[1]), 7 * d, p);
+                      p.setColor(ptColor);
+                      cv.drawCircle(X(lp[0]), Y(lp[1]), 5 * d, p);
+                  }
+
+                  // time labels
+                  boolean longSpan = now - t0 > 20L * 3600000L;
+                  DateFormat f = longSpan
+                          ? new SimpleDateFormat("EEE HH:mm", Locale.getDefault())
+                          : DateFormat.getTimeInstance(DateFormat.SHORT);
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(Batt.MUTED);
+                  p.setTextAlign(Paint.Align.LEFT);
+                  cv.drawText(f.format(new Date(t0)), fL, H - 6 * d, p);
+                  p.setTextAlign(Paint.Align.CENTER);
+                  cv.drawText(f.format(new Date(t0 + (now - t0) / 2)), fL + fPw / 2, H - 6 * d, p);
+                  p.setTextAlign(Paint.Align.RIGHT);
+                  cv.drawText("Now", W - R, H - 6 * d, p);
+              }
+          }
+          __EOF__
+          cat > app/src/main/java/app/batterymonitor/GaugeView.java <<'__EOF__'
+          package app.batterymonitor;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.graphics.RectF;
+          import android.view.View;
+
+          /** A horizontal battery drawing that fills to the current level. */
+          public class GaugeView extends View {
+              private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Path bolt = new Path();
+              private final RectF r = new RectF();
+              private int level = 0;
+              private boolean charging = false;
+              private int color = Batt.OK;
+
+              public GaugeView(Context c) {
+                  super(c);
+                  bolt.moveTo(143, 26);
+                  bolt.lineTo(117, 61);
+                  bolt.lineTo(133, 61);
+                  bolt.lineTo(126, 86);
+                  bolt.lineTo(153, 49);
+                  bolt.lineTo(137, 49);
+                  bolt.close();
+              }
+
+              public void set(int level, boolean charging, int color) {
+                  this.level = Math.max(0, Math.min(100, level));
+                  this.charging = charging;
+                  this.color = color;
+                  invalidate();
+              }
+
+              @Override
+              protected void onMeasure(int widthSpec, int heightSpec) {
+                  int width = MeasureSpec.getSize(widthSpec);
+                  setMeasuredDimension(width, Math.round(width * 110f / 300f));
+              }
+
+              @Override
+              protected void onDraw(Canvas cv) {
+                  float s = getWidth() / 300f;
+                  cv.save();
+                  cv.scale(s, s);
+
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(Batt.LINE);
+                  r.set(14, 20, 256, 90);
+                  cv.drawRoundRect(r, 9, 9, p);
+
+                  float fw = 242f * level / 100f;
+                  if (fw > 0) {
+                      p.setColor(color);
+                      r.set(14, 20, 14 + fw, 90);
+                      cv.drawRoundRect(r, 9, 9, p);
+                  }
+
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeWidth(3);
+                  p.setColor(Batt.SURFACE);
+                  cv.drawLine(74.5f, 20, 74.5f, 90, p);
+                  cv.drawLine(135, 20, 135, 90, p);
+                  cv.drawLine(195.5f, 20, 195.5f, 90, p);
+
+                  p.setStrokeWidth(4);
+                  p.setColor(0xD9E8F0EA);
+                  r.set(4, 10, 266, 100);
+                  cv.drawRoundRect(r, 16, 16, p);
+
+                  p.setStyle(Paint.Style.FILL);
+                  r.set(270, 38, 284, 72);
+                  cv.drawRoundRect(r, 5, 5, p);
+
+                  if (charging) {
+                      p.setStyle(Paint.Style.FILL);
+                      p.setColor(Batt.FG);
+                      cv.drawPath(bolt, p);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(2);
+                      p.setStrokeJoin(Paint.Join.ROUND);
+                      p.setColor(Batt.SURFACE);
+                      cv.drawPath(bolt, p);
+                  }
+                  cv.restore();
+              }
+          }
+          __EOF__
+          cat > app/src/main/java/app/batterymonitor/MainActivity.java <<'__EOF__'
+          package app.batterymonitor;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.pm.PackageManager;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.BatteryManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.text.SpannableString;
+          import android.text.Spanned;
+          import android.text.style.ForegroundColorSpan;
+          import android.text.style.RelativeSizeSpan;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.SeekBar;
+          import android.widget.Switch;
+          import android.widget.TextView;
+          import java.text.DateFormat;
+          import java.util.Date;
+          import java.util.List;
+          import java.util.Locale;
+
+          public class MainActivity extends Activity {
+              private static final int MATCH = LinearLayout.LayoutParams.MATCH_PARENT;
+              private static final int WRAP = LinearLayout.LayoutParams.WRAP_CONTENT;
+              private static final int[] WINS = {60, 360, 1440};
+
+              private Batt last;
+              private TextView levelTv, pill, sub, banner, s1l, s1, s2l, s2, s3, thrOut;
+              private GaugeView gauge;
+              private ChartView chart;
+              private LinearLayout logBox;
+              private final Button[] winBtn = new Button[3];
+              private Button clearBtn;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+
+              private final BroadcastReceiver rcv = new BroadcastReceiver() {
+                  @Override
+                  public void onReceive(Context c, Intent i) {
+                      onBatt(Batt.from(i));
+                  }
+              };
+
+              private int dp(float v) {
+                  return Math.round(v * getResources().getDisplayMetrics().density);
+              }
+
+              private TextView tv(String s, float sp, int color, boolean bold) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextSize(sp);
+                  t.setTextColor(color);
+                  if (bold) t.setTypeface(t.getTypeface(), Typeface.BOLD);
+                  return t;
+              }
+
+              private LinearLayout.LayoutParams lp(int w, int h, float topDp) {
+                  LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(w, h);
+                  l.topMargin = dp(topDp);
+                  return l;
+              }
+
+              private GradientDrawable box(int fill, int stroke, float radiusDp) {
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(fill);
+                  g.setStroke(dp(1), stroke);
+                  g.setCornerRadius(dp(radiusDp));
+                  return g;
+              }
+
+              private LinearLayout cell(TextView label, TextView value) {
+                  LinearLayout c = new LinearLayout(this);
+                  c.setOrientation(LinearLayout.VERTICAL);
+                  c.setPadding(0, dp(12), dp(8), 0);
+                  c.addView(label);
+                  c.addView(value);
+                  return c;
+              }
+
+              private TextView section(String title) {
+                  TextView t = tv(title.toUpperCase(Locale.getDefault()), 12, Batt.MUTED, true);
+                  t.setLetterSpacing(0.08f);
+                  return t;
+              }
+
+              @Override
+              protected void onCreate(Bundle saved) {
+                  super.onCreate(saved);
+                  getWindow().setStatusBarColor(Batt.BG);
+                  getWindow().setNavigationBarColor(Batt.BG);
+                  if (Build.VERSION.SDK_INT >= 33
+                          && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+                  }
+
+                  ScrollView sv = new ScrollView(this);
+                  sv.setBackgroundColor(Batt.BG);
+                  sv.setFillViewport(true);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(18), dp(22), dp(18), dp(40));
+                  sv.addView(root);
+
+                  // header
+                  LinearLayout head = new LinearLayout(this);
+                  head.setOrientation(LinearLayout.HORIZONTAL);
+                  head.setGravity(Gravity.CENTER_VERTICAL);
+                  head.addView(tv("Battery monitor", 18, Batt.FG, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
+                  pill = tv("Checking", 13, Batt.MUTED, true);
+                  pill.setPadding(dp(12), dp(4), dp(12), dp(4));
+                  head.addView(pill, new LinearLayout.LayoutParams(WRAP, WRAP));
+                  root.addView(head, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  banner = tv("", 15, Batt.FG, true);
+                  banner.setPadding(dp(14), dp(10), dp(14), dp(10));
+                  banner.setBackground(box(0x22FF6B5E, Batt.CRIT, 12));
+                  banner.setVisibility(View.GONE);
+                  root.addView(banner, lp(MATCH, WRAP, 16));
+
+                  // hero card
+                  LinearLayout card = new LinearLayout(this);
+                  card.setOrientation(LinearLayout.VERTICAL);
+                  card.setPadding(dp(20), dp(16), dp(20), dp(16));
+                  card.setBackground(box(Batt.SURFACE, Batt.LINE, 18));
+                  levelTv = tv("-", 64, Batt.FG, true);
+                  card.addView(levelTv);
+                  gauge = new GaugeView(this);
+                  card.addView(gauge, lp(MATCH, WRAP, 8));
+                  sub = tv("", 13.5f, Batt.MUTED, false);
+                  card.addView(sub, lp(MATCH, WRAP, 12));
+                  root.addView(card, lp(MATCH, WRAP, 16));
+
+                  // stats
+                  View div = new View(this);
+                  div.setBackgroundColor(Batt.LINE);
+                  root.addView(div, lp(MATCH, dp(1), 24));
+                  LinearLayout stats = new LinearLayout(this);
+                  stats.setOrientation(LinearLayout.HORIZONTAL);
+                  s1l = tv("Time left", 12.5f, Batt.MUTED, false);
+                  s1 = tv("-", 17, Batt.FG, true);
+                  s2l = tv("Drain rate", 12.5f, Batt.MUTED, false);
+                  s2 = tv("-", 17, Batt.FG, true);
+                  TextView s3l = tv("Tracking since", 12.5f, Batt.MUTED, false);
+                  s3 = tv("-", 17, Batt.FG, true);
+                  stats.addView(cell(s1l, s1), new LinearLayout.LayoutParams(0, WRAP, 1f));
+                  stats.addView(cell(s2l, s2), new LinearLayout.LayoutParams(0, WRAP, 1f));
+                  stats.addView(cell(s3l, s3), new LinearLayout.LayoutParams(0, WRAP, 1f));
+                  root.addView(stats, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+                  // chart
+                  LinearLayout chartHead = new LinearLayout(this);
+                  chartHead.setOrientation(LinearLayout.HORIZONTAL);
+                  chartHead.setGravity(Gravity.CENTER_VERTICAL);
+                  chartHead.addView(section("Charge history"), new LinearLayout.LayoutParams(0, WRAP, 1f));
+                  for (int k = 0; k < 3; k++) {
+                      final int idx = k;
+                      Button bt = new Button(this);
+                      bt.setText(k == 0 ? "1 h" : (k == 1 ? "6 h" : "24 h"));
+                      bt.setAllCaps(false);
+                      bt.setTextSize(13);
+                      bt.setMinWidth(0);
+                      bt.setMinimumWidth(0);
+                      bt.setMinHeight(0);
+                      bt.setMinimumHeight(0);
+                      bt.setStateListAnimator(null);
+                      bt.setPadding(dp(12), dp(6), dp(12), dp(6));
+                      bt.setOnClickListener(v -> {
+                          Store.setWindowMin(this, WINS[idx]);
+                          styleWins();
+                          render();
+                      });
+                      winBtn[k] = bt;
+                      LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(WRAP, WRAP);
+                      blp.leftMargin = dp(6);
+                      chartHead.addView(bt, blp);
+                  }
+                  root.addView(chartHead, lp(MATCH, WRAP, 28));
+                  chart = new ChartView(this);
+                  root.addView(chart, lp(MATCH, dp(220), 8));
+                  root.addView(tv("Blue bands show charging. The dashed line is your alert level.", 12, Batt.MUTED, false), lp(MATCH, WRAP, 6));
+
+                  // alert level
+                  root.addView(section("Low battery alert"), lp(MATCH, WRAP, 28));
+                  LinearLayout alertRow = new LinearLayout(this);
+                  alertRow.setOrientation(LinearLayout.HORIZONTAL);
+                  alertRow.setGravity(Gravity.CENTER_VERTICAL);
+                  SeekBar sb = new SeekBar(this);
+                  sb.setMax(45);
+                  sb.setProgress(Store.threshold(this) - 5);
+                  thrOut = tv(Store.threshold(this) + "%", 18, Batt.FG, true);
+                  thrOut.setGravity(Gravity.END);
+                  sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      @Override
+                      public void onProgressChanged(SeekBar s, int progress, boolean fromUser) {
+                          Store.setThreshold(MainActivity.this, progress + 5);
+                          thrOut.setText((progress + 5) + "%");
+                          if (fromUser) render();
+                      }
+
+                      @Override
+                      public void onStartTrackingTouch(SeekBar s) {
+                      }
+
+                      @Override
+                      public void onStopTrackingTouch(SeekBar s) {
+                      }
+                  });
+                  alertRow.addView(sb, new LinearLayout.LayoutParams(0, WRAP, 1f));
+                  alertRow.addView(thrOut, new LinearLayout.LayoutParams(dp(56), WRAP));
+                  root.addView(alertRow, lp(MATCH, WRAP, 8));
+
+                  Switch sw = new Switch(this);
+                  sw.setText("Keep monitoring in the background");
+                  sw.setTextColor(Batt.FG);
+                  sw.setTextSize(15);
+                  sw.setChecked(Store.monitoring(this));
+                  sw.setOnCheckedChangeListener((cb, on) -> {
+                      Store.setMonitoring(this, on);
+                      if (on) startMon();
+                      else stopMon();
+                  });
+                  root.addView(sw, lp(MATCH, WRAP, 16));
+                  root.addView(tv("Shows a small notification and warns you when the battery reaches the alert level. Open the app again after restarting your phone.", 12.5f, Batt.MUTED, false), lp(MATCH, WRAP, 6));
+
+                  // events
+                  root.addView(section("Recent events"), lp(MATCH, WRAP, 28));
+                  logBox = new LinearLayout(this);
+                  logBox.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(logBox, lp(MATCH, WRAP, 8));
+
+                  clearBtn = new Button(this);
+                  clearBtn.setText("Clear history");
+                  clearBtn.setAllCaps(false);
+                  clearBtn.setTextColor(Batt.MUTED);
+                  clearBtn.setBackground(box(0x00000000, Batt.LINE, 10));
+                  clearBtn.setStateListAnimator(null);
+                  clearBtn.setOnClickListener(v -> {
+                      if (!"Tap again to clear".contentEquals(clearBtn.getText())) {
+                          clearBtn.setText("Tap again to clear");
+                          handler.postDelayed(() -> clearBtn.setText("Clear history"), 4000);
+                          return;
+                      }
+                      Store.clear(this);
+                      clearBtn.setText("Clear history");
+                      if (last != null) Store.onReading(this, last);
+                      render();
+                  });
+                  root.addView(clearBtn, lp(WRAP, WRAP, 24));
+
+                  setContentView(sv);
+                  styleWins();
+                  if (Store.monitoring(this)) startMon();
+              }
+
+              private void startMon() {
+                  Intent i = new Intent(this, MonitorService.class);
+                  if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+                  else startService(i);
+              }
+
+              private void stopMon() {
+                  stopService(new Intent(this, MonitorService.class));
+              }
+
+              private void styleWins() {
+                  int cur = Store.windowMin(this);
+                  for (int k = 0; k < 3; k++) {
+                      boolean on = WINS[k] == cur;
+                      winBtn[k].setBackground(box(on ? Batt.FG : 0x00000000, Batt.LINE, 8));
+                      winBtn[k].setTextColor(on ? Batt.BG : Batt.FG);
+                  }
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  Intent sticky = registerReceiver(rcv, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                  onBatt(Batt.from(sticky));
+              }
+
+              @Override
+              protected void onPause() {
+                  unregisterReceiver(rcv);
+                  super.onPause();
+              }
+
+              private void onBatt(Batt b) {
+                  if (b.pct < 0) return;
+                  last = b;
+                  Store.onReading(this, b);
+                  render();
+              }
+
+              private String fmtDur(long ms) {
+                  long m = Math.round(ms / 60000.0);
+                  long h = m / 60;
+                  m = m % 60;
+                  return h == 0 ? m + " min" : h + " h " + m + " min";
+              }
+
+              private void render() {
+                  Batt b = last;
+                  if (b == null || b.pct < 0) return;
+                  int thr = Store.threshold(this);
+                  int col = Batt.tone(b, thr);
+                  DateFormat tf = DateFormat.getTimeInstance(DateFormat.SHORT);
+
+                  String num = b.pct + "%";
+                  SpannableString ss = new SpannableString(num);
+                  ss.setSpan(new RelativeSizeSpan(0.45f), num.length() - 1, num.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                  ss.setSpan(new ForegroundColorSpan(Batt.MUTED), num.length() - 1, num.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                  levelTv.setText(ss);
+                  gauge.set(b.pct, b.charging, col);
+                  sub.setText(b.details());
+
+                  String label = b.charging ? (b.pct >= 100 ? "Fully charged" : "Charging") : (b.pct <= thr ? "Low" : "On battery");
+                  pill.setText(label);
+                  pill.setTextColor(col);
+                  GradientDrawable pg = new GradientDrawable();
+                  pg.setColor((col & 0x00FFFFFF) | 0x22000000);
+                  pg.setStroke(dp(1), col);
+                  pg.setCornerRadius(dp(20));
+                  pill.setBackground(pg);
+
+                  if (!b.charging && b.pct <= thr) {
+                      banner.setText("Battery is at " + b.pct + "%. Plug in soon.");
+                      banner.setVisibility(View.VISIBLE);
+                  } else {
+                      banner.setVisibility(View.GONE);
+                  }
+
+                  double r = Store.rate(this, b.charging);
+                  if (b.charging) {
+                      s1l.setText("Until full");
+                      s2l.setText("Charge rate");
+                      if (b.pct >= 100) {
+                          s1.setText("Full");
+                      } else {
+                          long ms = -1;
+                          if (Build.VERSION.SDK_INT >= 28) {
+                              BatteryManager bm = (BatteryManager) getSystemService(Context.BATTERY_SERVICE);
+                              ms = bm.computeChargeTimeRemaining();
+                          }
+                          if (ms <= 0 && r > 0) ms = (long) ((100 - b.pct) / r * 3600000.0);
+                          s1.setText(ms > 0 ? fmtDur(ms) : "Estimating\u2026");
+                      }
+                  } else {
+                      s1l.setText("Time left");
+                      s2l.setText("Drain rate");
+                      long ms = r > 0 ? (long) (b.pct / r * 3600000.0) : -1;
+                      s1.setText(ms > 0 ? "~" + fmtDur(ms) : "Estimating\u2026");
+                  }
+                  s2.setText(r > 0 ? String.format(Locale.US, "%.1f%% per hour", r) : "Measuring\u2026");
+                  List<long[]> samples = Store.samples(this);
+                  s3.setText(samples.isEmpty() ? "Just now" : tf.format(new Date(samples.get(0)[0])));
+
+                  chart.set(samples, Store.windowMin(this), thr, b.pct, b.charging, col);
+
+                  logBox.removeAllViews();
+                  List<String[]> ev = Store.events(this);
+                  if (ev.isEmpty()) {
+                      logBox.addView(tv("Nothing yet. Plugging in, unplugging and low-battery moments will show up here.", 13.5f, Batt.MUTED, false));
+                  }
+                  for (int i = 0; i < ev.size() && i < 8; i++) {
+                      LinearLayout row = new LinearLayout(this);
+                      row.setOrientation(LinearLayout.HORIZONTAL);
+                      row.setPadding(0, dp(9), 0, dp(9));
+                      long t = 0;
+                      try {
+                          t = Long.parseLong(ev.get(i)[0]);
+                      } catch (NumberFormatException e) {
+                          // leave as zero
+                      }
+                      row.addView(tv(tf.format(new Date(t)), 13.5f, Batt.MUTED, false), new LinearLayout.LayoutParams(dp(78), WRAP));
+                      row.addView(tv(ev.get(i)[1], 14.5f, Batt.FG, false), new LinearLayout.LayoutParams(0, WRAP, 1f));
+                      View line = new View(this);
+                      line.setBackgroundColor(Batt.LINE);
+                      logBox.addView(line, new LinearLayout.LayoutParams(MATCH, dp(1)));
+                      logBox.addView(row, new LinearLayout.LayoutParams(MATCH, WRAP));
+                  }
+              }
+          }
+          __EOF__
+          cat > app/src/main/java/app/batterymonitor/MonitorService.java <<'__EOF__'
+          package app.batterymonitor;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.os.Build;
+          import android.os.IBinder;
+
+          /** Keeps watching the battery in the background and raises the low-battery alert. */
+          public class MonitorService extends Service {
+              static final String CH_MON = "monitor";
+              static final String CH_ALERT = "alert";
+
+              private BroadcastReceiver rcv;
+
+              @Override
+              public IBinder onBind(Intent i) {
+                  return null;
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  createChannels();
+                  Batt b = Batt.read(this);
+                  startForeground(1, ongoing(b));
+                  if (rcv == null) {
+                      rcv = new BroadcastReceiver() {
+                          @Override
+                          public void onReceive(Context c, Intent i) {
+                              handle(Batt.from(i));
+                          }
+                      };
+                      registerReceiver(rcv, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                  }
+                  handle(b);
+                  return START_STICKY;
+              }
+
+              @Override
+              public void onDestroy() {
+                  if (rcv != null) {
+                      unregisterReceiver(rcv);
+                      rcv = null;
+                  }
+                  super.onDestroy();
+              }
+
+              private void createChannels() {
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                      nm.createNotificationChannel(new NotificationChannel(CH_MON, "Battery status", NotificationManager.IMPORTANCE_LOW));
+                      nm.createNotificationChannel(new NotificationChannel(CH_ALERT, "Low battery alerts", NotificationManager.IMPORTANCE_HIGH));
+                  }
+              }
+
+              private Notification.Builder builder(String channel) {
+                  if (Build.VERSION.SDK_INT >= 26) return new Notification.Builder(this, channel);
+                  return new Notification.Builder(this);
+              }
+
+              private PendingIntent open() {
+                  return PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+                          PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+              }
+
+              private Notification ongoing(Batt b) {
+                  String title = b.pct < 0 ? "Battery monitor" : "Battery " + b.pct + "%";
+                  String text = b.pct < 0
+                          ? "Waiting for a reading"
+                          : ((b.charging ? "Charging" : "On battery") + " \u00b7 alert at " + Store.threshold(this) + "%");
+                  return builder(CH_MON)
+                          .setSmallIcon(android.R.drawable.ic_lock_idle_low_battery)
+                          .setContentTitle(title)
+                          .setContentText(text)
+                          .setOngoing(true)
+                          .setOnlyAlertOnce(true)
+                          .setContentIntent(open())
+                          .build();
+              }
+
+              private void handle(Batt b) {
+                  if (b.pct < 0) return;
+                  Store.onReading(this, b);
+                  NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                  nm.notify(1, ongoing(b));
+                  int thr = Store.threshold(this);
+                  if (!b.charging && b.pct <= thr) {
+                      if (!Store.alerted(this)) {
+                          Store.setAlerted(this, true);
+                          Notification.Builder nb = builder(CH_ALERT)
+                                  .setSmallIcon(android.R.drawable.ic_lock_idle_low_battery)
+                                  .setContentTitle("Battery low: " + b.pct + "%")
+                                  .setContentText("Plug in soon.")
+                                  .setAutoCancel(true)
+                                  .setContentIntent(open());
+                          if (Build.VERSION.SDK_INT < 26) nb.setPriority(Notification.PRIORITY_HIGH);
+                          nm.notify(2, nb.build());
+                      }
+                  } else if (b.charging || b.pct > thr + 2) {
+                      if (Store.alerted(this)) {
+                          Store.setAlerted(this, false);
+                          nm.cancel(2);
+                      }
+                  }
+              }
+          }
+          __EOF__
+          cat > app/src/main/java/app/batterymonitor/Store.java <<'__EOF__'
+          package app.batterymonitor;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          /** Saved history, events and settings. */
+          public class Store {
+              static final long GAP = 45L * 60000L;
+              static final long HEARTBEAT = 10L * 60000L;
+
+              private static SharedPreferences p(Context c) {
+                  return c.getSharedPreferences("bm", Context.MODE_PRIVATE);
+              }
+
+              /** Each sample is {time ms, level percent, charging 0 or 1}. */
+              public static List<long[]> samples(Context c) {
+                  List<long[]> out = new ArrayList<>();
+                  String raw = p(c).getString("samples", "");
+                  if (raw.isEmpty()) return out;
+                  for (String part : raw.split(";")) {
+                      String[] f = part.split(",");
+                      if (f.length != 3) continue;
+                      try {
+                          out.add(new long[]{Long.parseLong(f[0]), Long.parseLong(f[1]), Long.parseLong(f[2])});
+                      } catch (NumberFormatException e) {
+                          // skip a damaged entry
+                      }
+                  }
+                  return out;
+              }
+
+              private static void writeSamples(Context c, List<long[]> s) {
+                  StringBuilder sb = new StringBuilder();
+                  for (long[] x : s) {
+                      sb.append(x[0]).append(',').append(x[1]).append(',').append(x[2]).append(';');
+                  }
+                  p(c).edit().putString("samples", sb.toString()).apply();
+              }
+
+              private static void record(Context c, List<long[]> s, int pct, boolean charging) {
+                  long now = System.currentTimeMillis();
+                  long[] last = s.isEmpty() ? null : s.get(s.size() - 1);
+                  if (last != null && last[1] == pct && (last[2] == 1) == charging && now - last[0] < HEARTBEAT) return;
+                  s.add(new long[]{now, pct, charging ? 1 : 0});
+                  long cutoff = now - 24L * 3600000L;
+                  while (!s.isEmpty() && s.get(0)[0] < cutoff) s.remove(0);
+                  while (s.size() > 1500) s.remove(0);
+                  writeSamples(c, s);
+              }
+
+              /** Log events and save a sample for a new reading. Safe to call repeatedly. */
+              public static void onReading(Context c, Batt b) {
+                  if (b.pct < 0) return;
+                  List<long[]> s = samples(c);
+                  long[] last = s.isEmpty() ? null : s.get(s.size() - 1);
+                  int thr = threshold(c);
+                  if (last == null) {
+                      addEvent(c, "Tracking started at " + b.pct + "%");
+                  } else {
+                      boolean wasCharging = last[2] == 1;
+                      if (wasCharging != b.charging) {
+                          addEvent(c, (b.charging ? "Plugged in at " : "Unplugged at ") + b.pct + "%");
+                      } else if (!b.charging && last[1] > thr && b.pct <= thr) {
+                          addEvent(c, "Fell to " + b.pct + "%, at or below your " + thr + "% alert");
+                      }
+                      if (b.charging && b.pct >= 100 && last[1] < 100) addEvent(c, "Fully charged");
+                  }
+                  record(c, s, b.pct, b.charging);
+              }
+
+              /** Percent per hour, in the direction of the current state (draining or charging). 0 if unknown. */
+              public static double rate(Context c, boolean charging) {
+                  List<long[]> s = samples(c);
+                  if (s.size() < 2) return 0;
+                  long[] last = s.get(s.size() - 1);
+                  if ((last[2] == 1) != charging) return 0;
+                  int i = s.size() - 1;
+                  while (i > 0
+                          && s.get(i - 1)[2] == last[2]
+                          && last[0] - s.get(i - 1)[0] <= 120L * 60000L
+                          && s.get(i)[0] - s.get(i - 1)[0] <= GAP) {
+                      i--;
+                  }
+                  double span = (last[0] - s.get(i)[0]) / 3600000.0;
+                  if (span < 10.0 / 60.0) return 0;
+                  double per = (last[1] - s.get(i)[1]) / span;
+                  double r = charging ? per : -per;
+                  return r > 0.2 ? r : 0;
+              }
+
+              public static void addEvent(Context c, String text) {
+                  String raw = p(c).getString("events", "");
+                  raw = raw + System.currentTimeMillis() + "|" + text + "\n";
+                  String[] lines = raw.split("\n");
+                  if (lines.length > 40) {
+                      StringBuilder sb = new StringBuilder();
+                      for (int i = lines.length - 40; i < lines.length; i++) sb.append(lines[i]).append('\n');
+                      raw = sb.toString();
+                  }
+                  p(c).edit().putString("events", raw).apply();
+              }
+
+              /** Newest first. Each entry is {time ms as text, description}. */
+              public static List<String[]> events(Context c) {
+                  List<String[]> out = new ArrayList<>();
+                  String raw = p(c).getString("events", "");
+                  if (raw.isEmpty()) return out;
+                  String[] lines = raw.split("\n");
+                  for (int i = lines.length - 1; i >= 0; i--) {
+                      int k = lines[i].indexOf('|');
+                      if (k < 1) continue;
+                      out.add(new String[]{lines[i].substring(0, k), lines[i].substring(k + 1)});
+                  }
+                  return out;
+              }
+
+              public static int threshold(Context c) { return p(c).getInt("threshold", 20); }
+              public static void setThreshold(Context c, int v) { p(c).edit().putInt("threshold", v).apply(); }
+
+              public static int windowMin(Context c) { return p(c).getInt("windowMin", 360); }
+              public static void setWindowMin(Context c, int v) { p(c).edit().putInt("windowMin", v).apply(); }
+
+              public static boolean monitoring(Context c) { return p(c).getBoolean("monitoring", true); }
+              public static void setMonitoring(Context c, boolean v) { p(c).edit().putBoolean("monitoring", v).apply(); }
+
+              public static boolean alerted(Context c) { return p(c).getBoolean("alerted", false); }
+              public static void setAlerted(Context c, boolean v) { p(c).edit().putBoolean("alerted", v).apply(); }
+
+              public static void clear(Context c) {
+                  p(c).edit().remove("samples").remove("events").remove("alerted").apply();
+              }
+          }
+          __EOF__
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK pieces
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Build APK
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk BatteryMonitor.apk
+          ls -l BatteryMonitor.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BatteryMonitor
+          path: BatteryMonitor.apk
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v${{ github.run_number }}" BatteryMonitor.apk \
+            --repo "${{ github.repository }}" \
+            --title "Battery monitor v${{ github.run_number }}" \
+            --notes "Download BatteryMonitor.apk below and open it on your phone."
